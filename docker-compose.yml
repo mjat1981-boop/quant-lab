@@ -2,6 +2,7 @@ services:
   quant:
     build: .
     container_name: quant-lab
+    command: ["./entrypoint.sh"]
     volumes:
       - ./data:/app/data
     environment:
@@ -9,4 +10,9 @@ services:
       - GROK_API_KEY=${GROK_API_KEY:-}
     ports:
       - "127.0.0.1:8501:8501"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/api/state', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     restart: unless-stopped
