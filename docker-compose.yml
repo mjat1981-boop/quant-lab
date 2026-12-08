@@ -1,0 +1,12 @@
+services:
+  quant:
+    build: .
+    container_name: quant-lab
+    volumes:
+      - ./data:/app/data
+    environment:
+      - MODE=paper
+      - GROK_API_KEY=${GROK_API_KEY:-}
+    ports:
+      - "127.0.0.1:8501:8501"
+    restart: unless-stopped
