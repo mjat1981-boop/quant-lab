@@ -4,14 +4,12 @@ import os
 import sys
 import time
 
+import config
+
 BASE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(BASE, "data")
 RISK = os.path.join(DATA, "risk.json")
 STOP = os.path.join(DATA, "STOP")
-
-MAX_TRADES_DAY = 3
-COOLDOWN_S = 3600
-PAUSE_S = 6 * 3600
 
 
 def load():
@@ -29,6 +27,7 @@ def save(r):
 def can_trade():
     if os.path.exists(STOP):
         return False
+    cfg = config.load()
     r = load()
     now = int(time.time())
     today = time.strftime("%Y-%m-%d")
@@ -36,9 +35,9 @@ def can_trade():
         r["date"], r["trades_today"] = today, 0
     if now < r["pause_until"]:
         return False
-    if r["trades_today"] >= MAX_TRADES_DAY:
+    if r["trades_today"] >= cfg["max_trades_day"]:
         return False
-    if now - r["last_trade_ts"] < COOLDOWN_S:
+    if now - r["last_trade_ts"] < cfg["cooldown_s"]:
         return False
     return True
 
@@ -51,10 +50,11 @@ def record_open(ts):
 
 
 def record_close(win):
+    cfg = config.load()
     r = load()
     r["consec_losses"] = 0 if win else r.get("consec_losses", 0) + 1
     if not win and r["consec_losses"] >= 2:
-        r["pause_until"] = int(time.time()) + PAUSE_S
+        r["pause_until"] = int(time.time()) + cfg["pause_s"]
         r["consec_losses"] = 0
     save(r)
 
@@ -65,8 +65,8 @@ if __name__ == "__main__":
         last = None
         if os.path.exists(trades):
             with open(trades) as f:
-                rows = [r for r in csv.reader(f) if len(r) >= 7 and r[6] in ("win", "loss")]
+                rows = [r for r in csv.reader(f) if len(r) >= 8 and r[7] in ("win", "loss")]
                 if rows:
-                    last = rows[-1][6]
+                    last = rows[-1][7]
         if last:
             record_close(last == "win")

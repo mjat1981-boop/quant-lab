@@ -2,11 +2,12 @@ import csv
 import json
 import os
 import subprocess
+import sys
+
+import config
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(BASE, "data")
-MARKET = os.path.join(DATA, "market.json")
-HISTORY = os.path.join(DATA, "history.csv")
 SIGNAL = os.path.join(DATA, "signal.json")
 STOP = os.path.join(DATA, "STOP")
 
@@ -37,7 +38,7 @@ def rsi_series(closes, period=14):
     return out
 
 
-def backtest(closes, fast, slow, rsi_period):
+def backtest(closes, fast, slow, rsi_period, fee):
     e_fast, e_slow = ema_series(closes, fast), ema_series(closes, slow)
     r = rsi_series(closes, rsi_period)
     equity, peak, max_dd, in_pos, entry = 100.0, 100.0, 0.0, False, 0.0
@@ -46,7 +47,7 @@ def backtest(closes, fast, slow, rsi_period):
         if not in_pos and e_fast[i - 1] <= e_slow[i - 1] and e_fast[i] > e_slow[i] and r[i] < 70:
             in_pos, entry = True, closes[i]
         elif in_pos and (e_fast[i] < e_slow[i] or r[i] > 80):
-            pnl = (closes[i] - entry) / entry
+            pnl = (closes[i] - entry) / entry - 2 * fee
             equity *= 1 + pnl
             if pnl > 0:
                 gross_p += pnl
@@ -57,6 +58,14 @@ def backtest(closes, fast, slow, rsi_period):
         max_dd = max(max_dd, (peak - equity) / peak)
     pf = gross_p / gross_l if gross_l > 0 else (99.0 if gross_p > 0 else 0.0)
     return pf, max_dd * 100
+
+
+def window_starts(n, windows):
+    size = int(n * 0.6)
+    if windows <= 1 or size >= n:
+        return [0]
+    step = (n - size) // (windows - 1)
+    return [i * step for i in range(windows)]
 
 
 TEMPLATES = [
@@ -84,21 +93,41 @@ TEMPLATES = [
 
 
 def main():
+    symbol = sys.argv[1] if len(sys.argv) > 1 else "BTCUSDT"
     if os.path.exists(STOP):
         return
-    if not all(os.path.exists(p) for p in (MARKET, HISTORY)):
+    cfg = config.load()
+    market = os.path.join(DATA, "market_%s.json" % symbol)
+    history = os.path.join(DATA, "history_%s.csv" % symbol)
+    if not all(os.path.exists(p) for p in (market, history)):
         return
-    with open(MARKET) as f:
+    with open(market) as f:
         m = json.load(f)
-    with open(HISTORY) as f:
-        closes = [float(r[4]) for r in list(csv.reader(f))[1:]][-500:]
+    with open(history) as f:
+        closes = [float(r[4]) for r in list(csv.reader(f))[1:]][-cfg["candles"]:]
     if len(closes) < 100:
         return
+    fee = cfg["fee_pct"] / 100.0
+    size = int(len(closes) * 0.6)
     best = None
     for t in TEMPLATES:
-        pf, dd = backtest(closes, t["fast"], t["slow"], t["rsi"])
-        if pf > 1.3 and dd < 15 and (best is None or pf > best["pf"]):
-            best = {"template": t["name"], "pf": round(pf, 3), "dd": round(dd, 2)}
+        pfs, dds, ok = [], [], True
+        for start in window_starts(len(closes), cfg["windows"]):
+            seg = closes[start:start + size]
+            if len(seg) < 100:
+                ok = False
+                break
+            pf, dd = backtest(seg, t["fast"], t["slow"], t["rsi"], fee)
+            pfs.append(pf)
+            dds.append(dd)
+            if pf <= cfg["pf_min"] or dd >= cfg["dd_max"]:
+                ok = False
+                break
+        if ok:
+            avg_pf = sum(pfs) / len(pfs)
+            if best is None or avg_pf > best["pf"]:
+                best = {"template": t["name"], "pf": round(avg_pf, 3),
+                        "dd": round(max(dds), 2), "symbol": symbol}
     if best:
         best.update({"ts": m["ts"], "price": m["price"], "side": "long"})
         with open(SIGNAL, "w") as f:
@@ -107,5 +136,4 @@ def main():
 
 
 if __name__ == "__main__":
-    import sys
     main()

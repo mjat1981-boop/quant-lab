@@ -6,44 +6,59 @@ trades to `data/paper_trades.csv`. No exchange keys exist anywhere in the code.
 ## Files
 
 - `Dockerfile`, `requirements.txt`, `docker-compose.yml` — container setup
-- `scout.py` — cron entrypoint: fetches BTCUSDT 5m candles (Binance public API),
-  computes RSI/EMA, marks open trades win/loss at +2%/−1%, triggers `quant.py`
-  if RSI moved >2 points
-- `quant.py` — backtests 20 EMA-cross + RSI templates on the last 500 candles;
-  writes `data/signal.json` if Profit Factor > 1.3 and Max DD < 15%
+- `config.py` + `data/config.json` — all thresholds (symbols, RSI trigger,
+  PF/DD limits, fees, stake %, risk limits); editable live from the dashboard
+- `scout.py` — cron entrypoint: per-symbol BTC-style public candles (Binance),
+  RSI/EMA, marks open trades win/loss, triggers `quant.py <symbol>` when RSI
+  jumps; falls back to replaying local history if the fetch fails
+- `quant.py` — walk-forward backtest (3 windows) of 20 EMA-cross + RSI
+  templates with fee modeling; writes `data/signal.json` only if every window
+  passes PF/DD thresholds
 - `exec_paper.py` — the only file that logs trades; enforces `MODE=paper`,
-  refuses ccxt, stakes 2% of the virtual balance per trade
-- `risk.py` — max 3 trades/day, 60-min cooldown, 6h pause after 2 consecutive
-  losses, `data/STOP` kill switch
-- `dashboard.py` — read-only Flask dashboard on `127.0.0.1:8501`
+  refuses ccxt, stakes `stake_pct` of the virtual balance per trade
+- `risk.py` — max trades/day, cooldown, pause after 2 consecutive losses,
+  `data/STOP` kill switch (limits come from config)
+- `dashboard.py` — interactive control panel on `127.0.0.1:8501` (see below)
+- `stats.py` — weekly win rate / PF / expectancy / streaks from the CSV
 
 ## Deploy (Kali WSL)
 
 ```bash
-cd ~ && git clone git@github.com:mjat1981-boop/quant-lab.git && cd quant-lab
+cd ~ && git clone -b quant-lab git@github.com:mjat1981-boop/quant-lab.git && cd quant-lab
 mkdir -p data
 echo '{"balance": 10000}' > data/balance.json
 touch data/STOP                      # kill switch ON at start
 docker-compose up -d --build
-echo "*/5 * * * * cd ~/quant-lab && docker exec quant-lab python scout.py" | crontab -
+crontab -l 2>/dev/null | grep -v quant-lab > /tmp/cron.txt
+echo "*/5 * * * * cd ~/quant-lab && docker exec quant-lab python scout.py >> data/cron.log 2>&1" >> /tmp/cron.txt
+echo "0 9 * * 0 cd ~/quant-lab && docker exec quant-lab python stats.py >> data/cron.log 2>&1" >> /tmp/cron.txt
+crontab /tmp/cron.txt
 rm data/STOP                         # enable paper trading when ready
 ```
+
+## Dashboard (interactive, localhost only)
+
+From Windows: `ssh -L 8501:localhost:8501 mathew@<wsl-ip>` then open
+`http://localhost:8501`. The page live-polls every 5s (price, RSI/EMA, equity
+sparkline, trade table), has a symbol switcher, and control buttons:
+**STOP / RESUME** (kill switch), **PAUSE 6H**, **RESET BALANCE**, plus a config
+editor for the whitelisted numeric settings. Never expose port 8501 beyond
+localhost.
 
 ## Check results
 
 ```bash
 cat data/paper_trades.csv
+tail data/cron.log
 ```
-
-Dashboard from Windows: `ssh -L 8501:localhost:8501 mathew@<wsl-ip>` then open
-`http://localhost:8501` (localhost-only; never expose it).
 
 ## Stop
 
-`touch data/STOP` pauses all bots; `docker-compose down` stops everything.
+`touch data/STOP` (or the STOP button) pauses all bots; `docker-compose down`
+stops everything.
 
 ## Rules
 
 Keep it local and paper-only. Do not add API keys, ccxt, or live-execution
-code. Review the CSV weekly; if ever going live, use an FCA-authorised broker,
+code. Review stats weekly; if ever going live, use an FCA-authorised broker,
 tiny size, no leverage.
